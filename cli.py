@@ -10046,6 +10046,41 @@ class HermesCLI:
                     focus_topic=focus_topic or None,
                     force=True,
                 )
+                # Post-compression model unload hook for /compress slash command
+                try:
+                    _unload_cfg = getattr(self.agent, "config", {}).get("compression", {}) or {}
+                    _unload_enabled = _unload_cfg.pop("unload_enabled", False)
+                    _unload_url = _unload_cfg.pop("unload_url", None)
+                    _unload_model = _unload_cfg.pop("unload_model", None)
+                except Exception:
+                    _unload_enabled = False
+                    _unload_url = None
+                    _unload_model = None
+
+                if _unload_enabled and _unload_url and _unload_model:
+                    try:
+                        import urllib.request, json
+                        payload = json.dumps({"model": _unload_model}).encode()
+                        req = urllib.request.Request(
+                            _unload_url, data=payload,
+                            headers={"Content-Type": "application/json"}, method="POST",
+                        )
+                        resp = urllib.request.urlopen(req, timeout=5)
+                        logging.getLogger(__name__).info(
+                            "Post-compression model unloaded from llama-server "
+                            "(model=%s, status=%d)", _unload_model, resp.status,
+                        )
+                    except Exception as e:
+                        logging.getLogger(__name__).debug(
+                            "Post-compression unload failed (non-fatal): %s", e,
+                        )
+                elif _unload_enabled and not (_unload_url and _unload_model):
+                    logging.getLogger(__name__).warning(
+                        "compression.unload_enabled is True but "
+                        "compression.unload_url / compression.unload_model are not set — "
+                        "skipping post-compression model unload. "
+                        "Add these keys under 'compression:' in config.yaml to enable.",
+                    )
                 # Re-append the verbatim tail after the compressed head.
                 # The split guarantees `tail` begins on a user turn, so the
                 # compressed-head -> tail boundary is normally valid

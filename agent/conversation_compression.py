@@ -608,6 +608,45 @@ def compress_context(
     # release will see the NEW session_id in state.db / SessionEntry and
     # acquire on that — no race against our just-finished work.
     _release_lock()
+
+    # Post-compression model unload hook — free VRAM after compaction.
+    # Reads from config so it stays in sync when the user changes models/ports.
+    # Enabled only when both 'unload_url' and 'unload_model' are set under
+    # the 'compression:' section of config.yaml.
+    try:
+        _unload_cfg = getattr(agent, "config", {}).get("compression", {}) or {}
+        _unload_enabled = _unload_cfg.pop("unload_enabled", False)
+        _unload_url = _unload_cfg.pop("unload_url", None)
+        _unload_model = _unload_cfg.pop("unload_model", None)
+    except Exception:
+        _unload_enabled = False
+        _unload_url = None
+        _unload_model = None
+
+    if _unload_enabled and _unload_url and _unload_model:
+        try:
+            import urllib.request, json
+            payload = json.dumps({"model": _unload_model}).encode()
+            req = urllib.request.Request(
+                _unload_url, data=payload,
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            resp = urllib.request.urlopen(req, timeout=5)
+            logger.info(
+                "Post-compression model unloaded from llama-server "
+                "(model=%s, status=%d)", _unload_model, resp.status,
+            )
+        except Exception as e:
+            logger.debug(
+                "Post-compression unload failed (non-fatal): %s", e,
+            )
+    elif _unload_enabled and not (_unload_url and _unload_model):
+        logger.warning(
+            "compression.unload_enabled is True but "
+            "compression.unload_url / compression.unload_model are not set — "
+            "skipping post-compression model unload. "
+            "Add these keys under 'compression:' in config.yaml to enable.",
+        )
     return compressed, new_system_prompt
 
 
